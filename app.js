@@ -1,4 +1,5 @@
 import { translate, warmDevice, onDevice, preview } from './translate.js';
+import { startMood, stopMood, clearMood, trackMood, moodOf } from './mood.js';
 
 // code = translation code, speech = recognition and voice locale
 const LANGS = [
@@ -16,11 +17,9 @@ const $ = id => document.getElementById(id);
 const other = side => (side === 'a' ? 'b' : 'a');
 
 /* ---------- saved preferences ---------- */
-const nav = navigator.language.toLowerCase().split('-')[0];
-const mine = LANGS.find(l => l.code.split('-')[0] === nav)?.code || 'en';
-const prefs = { a: mine, b: mine === 'en' ? 'es' : 'en', aloud: true, headphones: false, rate: 1, voices: {} };
+const prefs = { a: 'uk', b: 'en', aloud: true, headphones: false, mood: false, rate: 1, voices: {} };
 try { Object.assign(prefs, JSON.parse(localStorage.getItem('outloud') || '{}')); } catch { /* defaults */ }
-if (!byCode(prefs.a) || !byCode(prefs.b) || prefs.a === prefs.b) { prefs.a = 'en'; prefs.b = 'es'; }
+if (!byCode(prefs.a) || !byCode(prefs.b) || prefs.a === prefs.b) { prefs.a = 'uk'; prefs.b = 'en'; }
 const save = () => { try { localStorage.setItem('outloud', JSON.stringify(prefs)); } catch { /* private mode */ } };
 const lang = side => byCode(prefs[side]);
 
@@ -36,7 +35,20 @@ const panels = { a: document.querySelector('.side.a'), b: document.querySelector
 const Recogniser = () => window.SpeechRecognition || window.webkitSpeechRecognition;
 
 /* ---------- rendering ---------- */
+const MOUTHS = { positive: 'M8 14c1.8 2.8 6.2 2.8 8 0', neutral: 'M8.5 15.2h7', negative: 'M8 16.4c1.8-2.8 6.2-2.8 8 0' };
+function paintMood() {
+  const english = prefs.a === 'en' || prefs.b === 'en';
+  for (const side of ['a', 'b']) {
+    const row = panels[side].querySelector('.mood'), face = row.querySelector('svg');
+    row.hidden = !prefs.mood;
+    const m = moodOf(prefs[side], english);
+    row.querySelector('span').textContent = m.label;
+    face.toggleAttribute('hidden', !m.key);
+    if (m.key) face.querySelector('.mouth').setAttribute('d', MOUTHS[m.key]);
+  }
+}
 function paint() {
+  paintMood();
   for (const side of ['a', 'b']) {
     const p = panels[side], on = want === side;
     p.querySelector('.mic').setAttribute('aria-pressed', on);
@@ -81,7 +93,8 @@ function commit(text, side, from, to) {
   text = text.trim();
   if (!text) return;
   const li = document.createElement('li');
-  li.className = `entry to-${other(side)}`;
+  // By language, not side: a sentence can finish just after a swap.
+  li.className = `entry to-${to.code === prefs.a ? 'a' : to.code === prefs.b ? 'b' : other(side)}`;
   const src = Object.assign(document.createElement('p'), { className: 'src', textContent: text, dir: 'auto', lang: from.speech });
   const out = Object.assign(document.createElement('p'), { className: 'out', textContent: '…', dir: 'auto', lang: to.speech });
   const btn = Object.assign(document.createElement('button'), { type: 'button', hidden: true });
@@ -90,10 +103,13 @@ function commit(text, side, from, to) {
   $('log').append(li);
   const entry = { li, btn, err, to, text: '', ready: null };
 
+  const setEnglish = trackMood(from.code);
+  if (from.code === 'en') setEnglish(text);
   const run = () => {
     err.hidden = true; btn.hidden = true; out.textContent = '…';
     entry.ready = translate(text, from, to).then(t => {
       entry.text = t; out.textContent = t;
+      if (to.code === 'en') setEnglish(t);
       btn.textContent = 'Play again'; btn.hidden = false;
     }, e => {
       out.textContent = ''; err.textContent = e.message; err.hidden = false;
@@ -271,10 +287,18 @@ for (const side of ['a', 'b']) {
   };
   panels[side].querySelector('.mic').onclick = () => toggle(side);
 }
-$('clear').onclick = () => { stopVoice(); $('log').replaceChildren(); paint(); };
+$('swap').onclick = () => {
+  want = null; notice = ''; syncMic();
+  [prefs.a, prefs.b] = [prefs.b, prefs.a];
+  // Keep each language's colour consistent in the sentences already shown.
+  for (const li of $('log').children) { li.classList.toggle('to-a'); li.classList.toggle('to-b'); }
+  save(); paint();
+};
+$('clear').onclick = () => { stopVoice(); $('log').replaceChildren(); clearMood(); paint(); };
 
 function fillSettings() {
   $('aloud').checked = prefs.aloud; $('headphones').checked = prefs.headphones;
+  $('mood').checked = prefs.mood;
   $('rate').value = prefs.rate; $('rateOut').textContent = `${prefs.rate}×`;
   for (const [side, id] of [['a', 'voiceA'], ['b', 'voiceB']]) {
     const l = lang(side), voices = voicesFor(l);
@@ -286,12 +310,32 @@ function fillSettings() {
   }
   const both = onDevice(lang('a'), lang('b')) || onDevice(lang('b'), lang('a'));
   $('engineNote').textContent = (both ? 'Sentences are translated on this device where possible, otherwise by the MyMemory service.' : 'Sentences are sent to the MyMemory service to be translated.') +
+    (prefs.mood ? ' Mood is worked out on this device, using a model by CardiffNLP (CC BY 4.0) downloaded from Hugging Face.' : '') +
     ' Your browser may send audio to its maker to recognise speech. The app itself doesn’t save what you say.';
 }
 $('openSettings').onclick = () => { fillSettings(); $('settings').showModal(); };
 synth?.addEventListener?.('voiceschanged', () => { if ($('settings').open) fillSettings(); });
 $('aloud').onchange = e => { prefs.aloud = e.target.checked; if (!prefs.aloud) stopVoice(); save(); };
 $('headphones').onchange = e => { prefs.headphones = e.target.checked; save(); };
+
+// A phone with too little memory can crash while loading the model. The marker
+// survives a crash but not a normal close, so the next start can turn mood off.
+const LOADING = 'outloud-mood-loading';
+const mark = on => { try { on ? localStorage.setItem(LOADING, '1') : localStorage.removeItem(LOADING); } catch { /* private mode */ } };
+function setMood(on) {
+  prefs.mood = on; save();
+  if (on) {
+    mark(true);
+    startMood(state => {
+      if (state !== 'loading') mark(false);
+      if (state === 'error') { prefs.mood = false; save(); notice = 'The mood model couldn’t load. You can turn it on again in Settings.'; }
+      state === 'error' ? paint() : paintMood();
+    });
+  } else { mark(false); stopMood(); }
+  paint();
+}
+$('mood').onchange = e => { notice = ''; setMood(e.target.checked); fillSettings(); };
+addEventListener('pagehide', () => mark(false));
 $('rate').oninput = e => { prefs.rate = +e.target.value; $('rateOut').textContent = `${prefs.rate}×`; save(); };
 
 document.addEventListener('visibilitychange', () => { if (document.hidden && want) { want = null; syncMic(); paint(); } });
@@ -304,4 +348,8 @@ addEventListener('appinstalled', () => { $('install').hidden = true; });
 navigator.serviceWorker?.register('sw.js').catch(console.error);
 
 if (!Recogniser()) $('emptyHint').textContent = 'This browser can’t listen. Open the app in Chrome or Safari.';
+let crashed = false;
+try { crashed = !!localStorage.getItem(LOADING); } catch { /* private mode */ }
+if (prefs.mood && crashed) { setMood(false); notice = 'Mood was turned off because it didn’t finish loading last time.'; }
+else if (prefs.mood) setMood(true);
 paint();
