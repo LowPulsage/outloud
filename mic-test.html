@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Outloud microphone test</title>
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+<style>
+html,body{height:auto}
+body{display:block;min-height:100dvh}
+main{display:block;overflow:visible;padding-block:max(20px,env(safe-area-inset-top)) 32px;max-width:560px}
+h1{font-size:1.9rem;line-height:1.15;letter-spacing:-.02em;margin:0 0 10px}
+p{margin:0 0 14px}
+.langs{display:flex;gap:20px;border:0;padding:0;margin:0 0 16px}
+.langs label{display:flex;align-items:center;gap:8px;min-height:44px}
+.langs input{width:20px;height:20px;accent-color:var(--a)}
+#go,#copy{width:100%;min-height:56px;border:0;border-radius:16px;background:var(--a);color:var(--on);font-weight:700}
+#go:disabled{opacity:.55}
+#say{font-size:1.5rem;font-weight:700;line-height:1.25;color:var(--b);min-height:2.5em;margin:18px 0 8px}
+#meter{height:12px;border-radius:6px;background:var(--line);overflow:hidden}
+#meter i{display:block;height:100%;width:0;background:var(--b)}
+#results{list-style:none;padding:0;margin:20px 0}
+#results li{padding:12px 0;border-top:1px solid var(--line)}
+#results b{display:block}
+#verdict{font-size:1.25rem;font-weight:700;line-height:1.3}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem;color:var(--soft)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Can your phone hear words and tone together?</h1>
+  <p>Two short tests, about 8 seconds each. Hold the phone as usual and talk the whole time, for example by counting out loud from one to twenty.</p>
+  <fieldset class="langs"><legend class="note">Language you’ll speak</legend>
+    <label><input type="radio" name="lang" value="uk-UA" checked>Ukrainian</label>
+    <label><input type="radio" name="lang" value="en-US">English</label>
+  </fieldset>
+  <button id="go">Start test 1 of 2</button>
+  <p id="say" role="status"></p>
+  <div id="meter" aria-hidden="true"><i></i></div>
+  <ol id="results"></ol>
+  <section id="end" hidden>
+    <p id="verdict"></p>
+    <button id="copy">Copy result</button>
+    <pre id="report"></pre>
+  </section>
+  <p class="note">This page doesn’t save or upload your recording. Your browser may send audio to its maker to recognise speech, as it does in the app.</p>
+</main>
+<script type="module">
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const Recogniser = window.SpeechRecognition || window.webkitSpeechRecognition;
+const TALK = 8000, LOUD = 0.01, results = [];
+const NAMES = ['Recording first, then speech recognition', 'Speech recognition first, then recording'];
+
+async function openRecorder(ctx, log) {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  const track = stream.getAudioTracks()[0];
+  track.onmute = () => log('recording muted'); track.onunmute = () => log('recording unmuted'); track.onended = () => log('recording ended');
+  const an = ctx.createAnalyser(); an.fftSize = 2048;
+  ctx.createMediaStreamSource(stream).connect(an);
+  const buf = new Float32Array(an.fftSize);
+  return { stream, track, level() { an.getFloatTimeDomainData(buf); let s = 0; for (const v of buf) s += v * v; return Math.sqrt(s / buf.length); } };
+}
+
+async function runTest(n) {
+  const t0 = Date.now(), events = [];
+  const log = m => events.push(`${((Date.now() - t0) / 1000).toFixed(1)}s ${m}`);
+  const r = { test: n + 1, words: '', error: '', levels: [], events };
+  // Created inside the tap, or iPhones keep it silent.
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  ctx.resume();
+  const rec = new Recogniser();
+  rec.lang = document.querySelector('[name=lang]:checked').value;
+  rec.interimResults = true; rec.continuous = true;
+  let started, ended = false;
+  const live = new Promise(res => { started = res; });
+  rec.onstart = () => { log('recognition started'); started(); };
+  rec.onerror = e => { log(`recognition error: ${e.error}`); r.error = e.error; started(); };
+  rec.onend = () => { ended = true; log('recognition ended'); started(); };
+  rec.onresult = e => { const w = [...e.results].map(x => x[0].transcript).join(' ').trim(); if (!r.words && w) log('first words recognised'); if (w) r.words = w; };
+  let mic;
+  try {
+    if (n === 0) {
+      mic = await openRecorder(ctx, log); log('recording started');
+      try { rec.start(mic.track); } catch { rec.start(); } // sharing the stream is ignored where unsupported
+      await Promise.race([live, sleep(6000)]);
+    } else {
+      rec.start();
+      await Promise.race([live, sleep(15000)]);
+      mic = await openRecorder(ctx, log); log('recording started');
+    }
+    const until = Date.now() + TALK;
+    while (Date.now() < until) {
+      const l = mic.level(); r.levels.push(l);
+      $('meter').firstElementChild.style.width = `${Math.min(100, l * 500)}%`;
+      $('say').textContent = `Keep talking… ${Math.ceil((until - Date.now()) / 1000)}`;
+      await sleep(100);
+    }
+  } catch (e) { r.error = e.name || String(e); log(`failed: ${r.error}`); }
+  $('say').textContent = 'Checking…';
+  if (!ended) try { rec.stop(); } catch { /* already stopped */ }
+  for (let i = 0; i < 20 && !ended; i++) await sleep(100);
+  if (!ended) try { rec.abort(); } catch { /* ignore */ }
+  rec.onresult = rec.onend = rec.onerror = null;
+  mic?.stream.getTracks().forEach(t => { t.onended = null; t.stop(); });
+  ctx.close().catch(() => {});
+  $('meter').firstElementChild.style.width = 0;
+  // Sound must last: some phones mute the recording after a second or two.
+  const third = Math.ceil(r.levels.length / 3);
+  r.thirds = [0, 1, 2].map(i => r.levels.slice(i * third, (i + 1) * third).filter(l => l > LOUD).length);
+  r.peak = Math.max(0, ...r.levels);
+  r.recorded = r.levels.length > 0 && r.thirds.every(c => c >= 3);
+  r.partial = !r.recorded && r.thirds.some(c => c >= 3);
+  r.recognised = !!r.words;
+  return r;
+}
+
+function show(r) {
+  const li = document.createElement('li');
+  const title = document.createElement('b'); title.textContent = NAMES[r.test - 1];
+  const line = document.createElement('span');
+  line.textContent = `Words: ${r.recognised ? `yes, “${r.words.slice(0, 80)}”` : 'no'}. Recording: ${r.recorded ? 'yes' : r.partial ? 'only part of the time' : 'silent'}.` + (r.error ? ` Error: ${r.error}.` : '');
+  li.append(title, line); $('results').append(li);
+}
+function finish() {
+  const denied = results.some(r => /not-allowed|NotAllowed/.test(r.error));
+  const pass = results.filter(r => r.recorded && r.recognised);
+  const anything = results.some(r => r.recorded || r.partial || r.recognised);
+  $('verdict').textContent = denied ? 'The microphone was blocked. Allow it for this site, reload and try again.'
+    : pass.length ? 'Yes. This phone can hear words and tone together.'
+    : anything ? 'No. This phone can’t do both at once in this browser.'
+    : 'Nothing was heard. Reload, move somewhere quiet and talk a little louder.';
+  // The words themselves are left out of the copied result.
+  $('report').textContent = [`Verdict: ${$('verdict').textContent}`, `Browser: ${navigator.userAgent}`,
+    ...results.map(r => `Test ${r.test}: words ${r.recognised ? 'yes' : 'no'}, recording ${r.recorded ? 'yes' : r.partial ? 'partial' : 'silent'} (peak ${r.peak.toFixed(3)}, loud ${r.thirds.join('/')}) ${r.error}\n  ${r.events.join('; ')}`)].join('\n');
+  $('end').hidden = false;
+  $('go').textContent = 'Run again'; $('go').onclick = () => location.reload();
+}
+$('go').onclick = async () => {
+  $('go').disabled = true;
+  $('say').textContent = 'Allow the microphone, then start talking.';
+  const r = await runTest(results.length);
+  results.push(r); show(r);
+  $('say').textContent = '';
+  $('go').disabled = false;
+  if (results.length === 2) finish(); else $('go').textContent = 'Start test 2 of 2';
+};
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('report').textContent); $('copy').textContent = 'Copied'; }
+  catch { getSelection().selectAllChildren($('report')); $('copy').textContent = 'Select and copy the text below'; }
+};
+if (!Recogniser || !navigator.mediaDevices) {
+  $('go').disabled = true;
+  $('say').textContent = 'This browser can’t run the test. Open this page in Chrome or Safari.';
+}
+</script>
+</body>
+</html>
