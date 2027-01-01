@@ -25,8 +25,8 @@ const lang = side => byCode(prefs[side]);
 
 /* ---------- state ---------- */
 let want = null;       // side the user wants to listen to
-let rec = null;        // running recogniser
-let recSide = null;
+let rec = null;        // running mic session: { side, live, stopping, stop, finish }
+let granted = false;   // the mic has opened at least once
 let hold = false;      // mic paused while the app is speaking
 let retry = 0;
 let notice = '';
@@ -52,15 +52,20 @@ function paint() {
   for (const side of ['a', 'b']) {
     const p = panels[side], on = want === side;
     p.querySelector('.mic').setAttribute('aria-pressed', on);
-    p.classList.toggle('hearing', on && recSide === side && !hold);
-    p.querySelector('.label').textContent = on ? 'Stop' : `Speak ${lang(side).name}`;
+    // Only claim to be listening once the browser has really opened the mic.
+    p.classList.toggle('hearing', on && listening());
+    p.classList.toggle('waiting', on && !listening());
+    p.querySelector('.label').textContent = !on ? `Speak ${lang(side).name}` : listening() ? 'Stop' : 'Wait…';
     p.querySelector('select').value = prefs[side];
   }
   $('status').textContent = notice ||
-    (want ? (hold ? 'Speaking. The mic resumes after this.' : `Listening for ${lang(want).name}`) : '');
+    (!want ? '' : listening() ? `Listening for ${lang(want).name}`
+      : waiting.size && !prefs.headphones ? `${current ? 'Speaking' : 'Translating'}. You can talk after this.`
+      : 'Starting the microphone…');
   $('clear').hidden = !$('log').children.length;
   $('empty').hidden = !!$('log').children.length || !$('live').hidden;
 }
+const listening = () => !!rec && rec.live && !rec.stopping && !hold && rec.side === want;
 const toBottom = () => { $('scroll').scrollTop = $('scroll').scrollHeight; };
 
 let previewId = 0, previewBusy = false;
@@ -88,7 +93,8 @@ function showLive(text, side) {
 
 /* ---------- sentence -> translation -> voice ---------- */
 let voiceQueue = Promise.resolve();
-let pending = 0;
+let seq = 0, skipTo = 0;     // entries up to skipTo are no longer spoken
+const waiting = new Set();   // entries still to be spoken
 function commit(text, side, from, to) {
   text = text.trim();
   if (!text) return;
@@ -129,16 +135,25 @@ function commit(text, side, from, to) {
 
 // Sentences translate in parallel but are always spoken in order.
 function enqueue(entry, forced) {
-  pending++;
+  const id = ++seq;
+  const wanted = () => id > skipTo && entry.text && (forced || prefs.aloud);
+  if (forced || prefs.aloud) waiting.add(id);
   voiceQueue = voiceQueue.then(async () => {
     await entry.ready;
-    if (entry.text && (forced || prefs.aloud)) {
-      if (!prefs.headphones) await pauseMic();
-      await speak(entry);
-    }
+    if (wanted() && !prefs.headphones) await pauseMic();
+    if (wanted()) await speak(entry);
   }).catch(console.error).finally(() => {
-    if (--pending === 0) { hold = false; syncMic(); paint(); }
+    waiting.delete(id);
+    if (!waiting.size) { hold = false; syncMic(); }
+    paint();
   });
+}
+// The person wants to talk now: drop everything still waiting to be spoken.
+function skipVoice() {
+  skipTo = seq;
+  waiting.clear();
+  hold = false;
+  stopVoice();
 }
 
 /* ---------- voice ---------- */
@@ -181,6 +196,7 @@ function speak(entry) {
       if (over) return;
       over = true; clearTimeout(guard); current = null;
       entry.li.classList.remove('speaking'); entry.btn.textContent = 'Play again';
+      paint();
       resolve();
     };
     // Some browsers never fire "end"; don't let that block the mic forever.
@@ -189,6 +205,7 @@ function speak(entry) {
     current = { u, done };
     entry.li.classList.add('speaking'); entry.btn.textContent = 'Stop voice';
     synth.speak(u);
+    paint();
   });
 }
 function stopVoice() { if (current) { const c = current; synth.cancel(); c.done(); } }
@@ -209,18 +226,47 @@ const ERRORS = {
 };
 let ended = [];
 function syncMic() {
-  if (rec) { if (recSide !== want || hold) try { rec.stop(); } catch { /* already stopping */ } return; }
-  if (!want || hold) return;
+  if (rec) { if (rec.side !== want || hold) rec.stop(); return; }
+  // Don't open the mic just to close it again for a translation that's coming.
+  if (!want || hold || (waiting.size && !prefs.headphones)) return;
   const side = want, r = new (Recogniser())();
   // Fixed at start, so changing language mid-sentence can't mislabel it.
   const from = lang(side), to = lang(other(side));
   const began = Date.now();
-  let used = 0, interim = '';
+  let used = 0, interim = '', over = false;
+  const me = {
+    side, live: false, stopping: false,
+    stop() {
+      if (me.stopping) return;
+      me.stopping = true;
+      try { r.stop(); } catch { /* already stopped */ }
+      // Some browsers never confirm a stop, which would block the next mic.
+      setTimeout(() => { if (!over) try { r.abort(); } catch { /* finish below */ } }, 2000);
+      setTimeout(me.finish, 2500);
+      paint();
+    },
+    finish() {
+      if (over) return;
+      over = true;
+      if (interim) commit(interim, side, from, to); // some browsers end without a final result
+      rec = null;
+      showLive('', side);
+      ended.splice(0).forEach(f => f());
+      if (!want) releaseWake();
+      retry = !me.stopping && Date.now() - began < 1000 ? retry + 1 : 0;
+      if (retry > 6) { want = null; notice = 'Listening keeps stopping. Tap to try again.'; }
+      setTimeout(syncMic, 300 * retry);
+      paint();
+    },
+  };
   r.lang = from.speech;
   r.interimResults = true;
   // Android repeats results in continuous mode, so restart per phrase there.
   r.continuous = !/Android/i.test(navigator.userAgent);
+  r.onstart = () => { me.live = granted = true; paint(); };
   r.onresult = e => {
+    if (over) return;
+    me.live = true;
     interim = '';
     for (let i = used; i < e.results.length; i++) {
       const res = e.results[i];
@@ -230,27 +276,20 @@ function syncMic() {
     retry = 0;
     showLive(interim, side);
   };
-  r.onerror = e => { if (ERRORS[e.error]) { want = null; notice = ERRORS[e.error]; } };
-  r.onend = () => {
-    if (interim) commit(interim, side, from, to); // some browsers end without a final result
-    rec = recSide = null;
-    showLive('', side);
-    ended.splice(0).forEach(f => f());
-    if (!want) releaseWake();
-    retry = Date.now() - began < 1000 ? retry + 1 : 0;
-    if (retry > 6) { want = null; notice = 'Listening keeps stopping. Tap to try again.'; }
-    setTimeout(syncMic, retry ? 300 * retry : 0);
-    paint();
-  };
-  rec = r; recSide = side;
-  try { r.start(); } catch { rec = recSide = null; want = null; notice = 'Couldn’t start the microphone. Tap to try again.'; }
+  // A late error from the previous mic must not switch off the new one.
+  r.onerror = e => { if (!over && want === side && ERRORS[e.error]) { want = null; notice = ERRORS[e.error]; } };
+  r.onend = me.finish;
+  rec = me;
+  try { r.start(); } catch { setTimeout(me.finish); }
+  // Once permission is given, a mic that doesn't open is stuck: start over.
+  if (granted) setTimeout(() => { if (!over && !me.live) { try { r.abort(); } catch { /* finish below */ } me.finish(); } }, 5000);
   paint();
 }
 function pauseMic() {
   hold = true;
   paint();
   if (!rec) return;
-  return new Promise(resolve => { ended.push(resolve); setTimeout(resolve, 1500); syncMic(); });
+  return new Promise(resolve => { ended.push(resolve); syncMic(); });
 }
 function toggle(side) {
   notice = ''; retry = 0;
@@ -259,7 +298,7 @@ function toggle(side) {
     if (!Recogniser()) { notice = 'This browser can’t listen. Open the app in Chrome or Safari.'; return paint(); }
     want = side;
     unlockVoice();
-    stopVoice();
+    if (current) skipVoice();
     warmDevice(lang(side), lang(other(side)));
     keepAwake();
   }

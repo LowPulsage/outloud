@@ -1,5 +1,5 @@
 // Network first so updates show immediately; cached copy when offline.
-const CACHE = 'outloud-v2';
+const CACHE = 'outloud-v3';
 const SHELL = ['./', 'style.css', 'app.js', 'translate.js', 'mood.js', 'mood-worker.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-180.png'];
 self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener('activate', e => e.waitUntil(
