@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Outloud: live spoken translation</title>
+<meta name="description" content="Speak, and hear each sentence in another language.">
+<meta name="theme-color" content="#f1f3f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#11141c" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Outloud">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Outloud</h1>
+  <button id="install" class="text-btn" hidden>Install</button>
+  <button id="clear" class="text-btn" hidden>Clear</button>
+  <button id="openSettings" class="text-btn">Settings</button>
+</header>
+
+<main id="scroll">
+  <div id="empty">
+    <p class="lead">Tap a language and start talking.</p>
+    <p id="emptyHint">Each sentence is translated and read aloud when you pause.</p>
+  </div>
+  <ol id="log" aria-live="polite" aria-label="Translations"></ol>
+  <div id="live" class="entry live" hidden>
+    <p class="src" dir="auto"></p>
+    <p class="out" dir="auto"></p>
+  </div>
+</main>
+
+<footer>
+  <p id="status" role="status"></p>
+  <div class="sides">
+    <section class="side a" data-side="a">
+      <select aria-label="First language"></select>
+      <button class="mic" aria-pressed="false"><span class="bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span class="label"></span></button>
+    </section>
+    <section class="side b" data-side="b">
+      <select aria-label="Second language"></select>
+      <button class="mic" aria-pressed="false"><span class="bars" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span><span class="label"></span></button>
+    </section>
+  </div>
+</footer>
+
+<dialog id="settings" aria-labelledby="setTitle">
+  <form method="dialog">
+    <h2 id="setTitle">Settings</h2>
+    <label class="row"><span>Read translations aloud</span><input type="checkbox" id="aloud"></label>
+    <label class="row"><span>I’m wearing headphones<small>Keeps listening while the translation plays. Without headphones the mic would hear the app’s own voice.</small></span><input type="checkbox" id="headphones"></label>
+    <label class="stack"><span>Voice speed <output id="rateOut"></output></span><input type="range" id="rate" min="0.6" max="1.6" step="0.1"></label>
+    <label class="stack"><span id="voiceALabel"></span><select id="voiceA"></select></label>
+    <label class="stack"><span id="voiceBLabel"></span><select id="voiceB"></select></label>
+    <p class="note" id="engineNote"></p>
+    <button class="done">Done</button>
+  </form>
+</dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>
